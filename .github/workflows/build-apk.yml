@@ -10,7 +10,7 @@ on:
 jobs:
   build-debug-apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -21,18 +21,29 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: gradle
 
       - name: Prepare Android SDK & licenses
         shell: bash
         run: |
+          set -eo pipefail
+          echo "=== Repository root ==="
+          ls -la
+          echo "=== Gradle wrapper ==="
+          ls -la gradle/wrapper || true
+
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "Using Android SDK at: $SDK_DIR"
+          if [ ! -d "$SDK_DIR" ]; then
+            echo "::error::Android SDK directory not found at $SDK_DIR"
+            exit 1
+          fi
+          echo "Using ANDROID_HOME=$SDK_DIR"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
 
           SDKMANAGER=""
-          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+          if command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          elif [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
             SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
           else
             SDKMANAGER="$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
@@ -42,20 +53,22 @@ jobs:
             set +o pipefail
             yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
             set -o pipefail
-            echo "Accepted Android SDK licenses with $SDKMANAGER"
+            "$SDKMANAGER" --install "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" || \
+              echo "::warning::Could not preinstall android-37.0 via sdkmanager; letting Gradle handle it"
           else
-            echo "sdkmanager not found; continuing with preinstalled SDK"
+            echo "::warning::sdkmanager not found; continuing with preinstalled SDK"
           fi
 
-      - name: Restore debug keystore
+      - name: Restore or create debug keystore
         shell: bash
         run: |
+          set -eo pipefail
           if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
+            if [ -s debug.keystore.base64 ]; then
+              tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
               echo "Restored debug.keystore from debug.keystore.base64"
             else
-              keytool -genkeypair -v \
+              keytool -genkeypair \
                 -keystore debug.keystore \
                 -storepass android \
                 -alias androiddebugkey \
@@ -71,8 +84,28 @@ jobs:
       - name: Build Debug APK
         shell: bash
         run: |
-          chmod +x gradlew
-          ./gradlew :app:assembleDebug --stacktrace --no-daemon
+          set -eo pipefail
+          LOG_FILE="/tmp/gradle-build.log"
+
+          if [ -f gradlew ] && [ -s gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x gradlew
+            GRADLE_CMD="./gradlew"
+            echo "Using repository Gradle wrapper"
+          else
+            echo "Gradle wrapper incomplete in repo; downloading Gradle 9.3.1..."
+            curl -fsSL "https://services.gradle.org/distributions/gradle-9.3.1-bin.zip" -o /tmp/gradle-9.3.1-bin.zip
+            unzip -q -o /tmp/gradle-9.3.1-bin.zip -d /tmp
+            GRADLE_CMD="/tmp/gradle-9.3.1/bin/gradle"
+          fi
+
+          if ! "$GRADLE_CMD" :app:assembleDebug --stacktrace --no-daemon 2>&1 | tee "$LOG_FILE"; then
+            ERR_LINE="$(grep -m1 -E 'FAILURE:|What went wrong:|Execution failed|Could not|error:' "$LOG_FILE" || true)"
+            if [ -z "$ERR_LINE" ]; then
+              ERR_LINE="$(tail -n 6 "$LOG_FILE" | tr '\n' ' ')"
+            fi
+            echo "::error::Build failed: $ERR_LINE"
+            exit 1
+          fi
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v7
