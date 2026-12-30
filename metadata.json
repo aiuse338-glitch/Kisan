@@ -1,0 +1,6 @@
+{
+  "name": "Crop Doctor",
+  "description": "Multilingual AI crop disease diagnosis and practical remedy guide in Kannada, English, and Hindi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
