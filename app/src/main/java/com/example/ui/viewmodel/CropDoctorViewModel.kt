@@ -71,6 +71,10 @@ class CropDoctorViewModel(
         _bannerMessage.value = copyFor(language.value).cameraPermissionDenied
     }
 
+    fun showBannerMessage(message: String) {
+        _bannerMessage.value = message
+    }
+
     fun onPhotoSelected(uri: Uri) {
         activeAnalysisJob?.cancel()
         _bannerMessage.value = null
@@ -110,13 +114,15 @@ class CropDoctorViewModel(
                 }
                 _analysisState.value = AnalysisUiState.Error(
                     message = userMessage,
-                    photoPath = savedPath
+                    photoPath = savedPath,
+                    debugDetail = e.detail
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "Unexpected photo/analysis error", e)
                 _analysisState.value = AnalysisUiState.Error(
                     message = copy.errorGeneric,
-                    photoPath = savedPath
+                    photoPath = savedPath,
+                    debugDetail = "${e.javaClass.simpleName}: ${e.message.orEmpty()}"
                 )
             }
         }
@@ -158,13 +164,15 @@ class CropDoctorViewModel(
                 }
                 _analysisState.value = AnalysisUiState.Error(
                     message = userMessage,
-                    photoPath = photoPath
+                    photoPath = photoPath,
+                    debugDetail = e.detail
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "Retry unexpected error", e)
                 _analysisState.value = AnalysisUiState.Error(
                     message = copy.errorGeneric,
-                    photoPath = photoPath
+                    photoPath = photoPath,
+                    debugDetail = "${e.javaClass.simpleName}: ${e.message.orEmpty()}"
                 )
             }
         }

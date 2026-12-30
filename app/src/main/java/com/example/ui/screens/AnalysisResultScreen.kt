@@ -447,6 +447,7 @@ fun AnalysisResultScreen(
 fun AnalysisErrorScreen(
     message: String,
     photoPath: String?,
+    debugDetail: String?,
     copy: LocalizedCopy,
     onRetry: (() -> Unit)?,
     onBack: () -> Unit,
@@ -493,6 +494,22 @@ fun AnalysisErrorScreen(
             color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center
         )
+        if (!debugDetail.isNullOrBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Text(
+                    text = debugDetail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                )
+            }
+        }
         Spacer(Modifier.height(24.dp))
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp)

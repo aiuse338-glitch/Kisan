@@ -55,6 +55,7 @@ enum class DiagnosisFailureReason {
 class DiagnosisException(
     val reason: DiagnosisFailureReason,
     message: String,
+    val detail: String = message,
     cause: Throwable? = null
 ) : Exception(message, cause)
 
@@ -62,10 +63,10 @@ class CropDiagnosisService {
 
     private val diagnosisSchema = Schema.obj(
         properties = mapOf(
-            "is_plant" to Schema.boolean(description = "Whether a plant or leaf is clearly visible"),
+            "is_plant" to Schema.boolean(description = "Whether any plant, leaf, fruit, vegetable, stem, root, or crop is visible"),
             "crop" to Schema.string(description = "Detected crop name in the requested language"),
-            "healthy" to Schema.boolean(description = "True if no disease or pest is detected"),
-            "disease_name" to Schema.string(description = "Most likely disease, pest, or healthy summary"),
+            "healthy" to Schema.boolean(description = "True if no disease, rot, pest, or deficiency is visible"),
+            "disease_name" to Schema.string(description = "Most likely disease, rot, pest, deficiency, or healthy summary"),
             "severity" to Schema.enumeration(
                 values = listOf("low", "medium", "high"),
                 description = "Severity level"
@@ -73,11 +74,11 @@ class CropDiagnosisService {
             "confidence" to Schema.integer(description = "Confidence score from 0 to 100"),
             "symptoms" to Schema.array(
                 items = Schema.string(),
-                description = "Short bullet symptoms visible on the leaf"
+                description = "Short bullet symptoms visible on the crop/fruit/leaf"
             ),
-            "cause" to Schema.string(description = "Brief cause (fungus, bacteria, virus, pest, deficiency)"),
+            "cause" to Schema.string(description = "Brief cause (fungus, bacteria, virus, pest, calcium/nutrient deficiency, weather)"),
             "organic" to Schema.string(description = "Practical organic remedy available in India"),
-            "chemical" to Schema.string(description = "Recommended chemical product sold in India"),
+            "chemical" to Schema.string(description = "Recommended chemical/nutrient product sold in India"),
             "dose" to Schema.string(description = "Mixing dosage per litre of water"),
             "quantity" to Schema.string(description = "Estimated total quantity per acre"),
             "shop" to Schema.string(description = "Where to buy in Karnataka"),
@@ -94,7 +95,7 @@ class CropDiagnosisService {
         temperature = 0.2f
         responseMimeType = "application/json"
         responseSchema = diagnosisSchema
-        maxOutputTokens = 4096
+        maxOutputTokens = 8192
         thinkingConfig = thinkingConfig {
             thinkingLevel = level
         }
@@ -138,30 +139,61 @@ class CropDiagnosisService {
             }
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Diagnosis timed out after fallback attempt", e)
-            throw DiagnosisException(DiagnosisFailureReason.TIMEOUT, "Timed out", e)
+            throw DiagnosisException(
+                reason = DiagnosisFailureReason.TIMEOUT,
+                message = "Timed out",
+                detail = "Timeout: ${e.message ?: "Request exceeded time limit"}",
+                cause = e
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Diagnosis inference failed", e)
-            val msg = e.message.orEmpty().lowercase()
+            val rawDetail = formatErrorDetail(e)
+            val msg = rawDetail.lowercase()
             val reason = when {
-                "app check" in msg || "403" in msg -> DiagnosisFailureReason.APP_CHECK
-                "unable to resolve host" in msg || "network" in msg || "connect" in msg ->
-                    DiagnosisFailureReason.NETWORK
+                "app check" in msg ||
+                    "appcheck" in msg ||
+                    "403" in msg ||
+                    "permission_denied" in msg ||
+                    "permission denied" in msg ||
+                    "unauthenticated" in msg ||
+                    "token is invalid" in msg -> DiagnosisFailureReason.APP_CHECK
+
+                "unable to resolve host" in msg ||
+                    "unknownhost" in msg ||
+                    "network" in msg ||
+                    "connect" in msg ||
+                    "socket" in msg -> DiagnosisFailureReason.NETWORK
+
                 else -> DiagnosisFailureReason.GENERIC
             }
-            throw DiagnosisException(reason, e.localizedMessage ?: "Diagnosis failed", e)
+            throw DiagnosisException(
+                reason = reason,
+                message = e.localizedMessage ?: "Diagnosis failed",
+                detail = rawDetail,
+                cause = e
+            )
         }
 
         if (jsonText.isBlank()) {
-            throw DiagnosisException(DiagnosisFailureReason.EMPTY, "Empty model response")
+            throw DiagnosisException(
+                reason = DiagnosisFailureReason.EMPTY,
+                message = "Empty model response",
+                detail = "Empty response from AI model"
+            )
         }
 
         return try {
-            parseDiagnosisJson(jsonText)
+            parseDiagnosisJson(jsonText.trim())
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse diagnosis JSON", e)
-            throw DiagnosisException(DiagnosisFailureReason.GENERIC, "Invalid diagnosis format", e)
+            Log.e(TAG, "Failed to parse diagnosis JSON (len=${jsonText.length}): ${jsonText.take(240)}", e)
+            throw DiagnosisException(
+                reason = DiagnosisFailureReason.GENERIC,
+                message = "Invalid diagnosis format",
+                detail = formatErrorDetail(e),
+                cause = e
+            )
         }
     }
 
@@ -199,6 +231,12 @@ class CropDiagnosisService {
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
     }
 
+    private fun formatErrorDetail(e: Throwable): String {
+        val type = e.javaClass.simpleName
+        val msg = e.message?.trim().orEmpty()
+        return if (msg.isNotEmpty()) "$type: ${msg.take(240)}" else type
+    }
+
     private fun buildPrompt(cropEnglishName: String?, language: AppLanguage): String {
         val cropLine = if (!cropEnglishName.isNullOrBlank()) {
             "The farmer says the crop is: $cropEnglishName."
@@ -207,13 +245,14 @@ class CropDiagnosisService {
         }
         return """
             You are an expert agronomist for Karnataka, India. Analyse this crop photo carefully.
+            The photo may show leaves, fruits (e.g., tomato, chilli, banana), vegetables, stems, pods, roots, flowers, or whole plants.
             $cropLine
             Rules:
-            - Identify the crop and the MOST LIKELY disease, pest, or nutrient deficiency from visible symptoms.
-            - If the plant looks healthy, set healthy=true, severity="low", and disease_name to a short "no disease detected" line.
-            - If there is no plant or leaf in the photo, set is_plant=false, healthy=false, severity="low", and keep other fields short.
+            - Identify the crop and the MOST LIKELY disease, rot, physiological disorder (e.g., Blossom End Rot), pest, or nutrient deficiency from visible symptoms.
+            - If the plant or fruit looks healthy, set healthy=true, severity="low", and disease_name to a short "no disease detected" line.
+            - Set is_plant=false ONLY if there is clearly no plant, leaf, fruit, vegetable, or crop anywhere in the photo.
             - confidence is an integer 0-100. Be honest: lower it for blurry, distant, or unclear photos.
-            - Give remedies actually sold in India. Organic first, then chemical with exact product name, dose per litre of water, and total quantity per acre.
+            - Give remedies actually sold in India. Organic first, then chemical or nutrient correction with exact product name, dose per litre of water, and total quantity per acre.
             - shop: type of shop in Karnataka where it is available (Raitha Sampark Kendra, agri input shop, taluk agriculture office).
             - price: realistic INR range (e.g., ₹250–₹400).
             - severity: low, medium, or high.
@@ -228,21 +267,21 @@ class CropDiagnosisService {
             val obj = JSONObject(jsonString)
             return DiagnosisResult(
                 isPlant = obj.optBoolean("is_plant", true),
-                crop = obj.optString("crop", ""),
+                crop = obj.optCleanString("crop"),
                 healthy = obj.optBoolean("healthy", false),
-                diseaseName = obj.optString("disease_name", ""),
-                severity = Severity.fromWire(obj.optString("severity", "low")),
+                diseaseName = obj.optCleanString("disease_name"),
+                severity = Severity.fromWire(obj.optCleanString("severity").ifEmpty { "low" }),
                 confidence = obj.optInt("confidence", 0).coerceIn(0, 100),
                 symptoms = obj.optJSONArray("symptoms").toStringList(),
-                cause = obj.optString("cause", ""),
-                organic = obj.optString("organic", ""),
-                chemical = obj.optString("chemical", ""),
-                dose = obj.optString("dose", ""),
-                quantity = obj.optString("quantity", ""),
-                shop = obj.optString("shop", ""),
-                price = obj.optString("price", ""),
+                cause = obj.optCleanString("cause"),
+                organic = obj.optCleanString("organic"),
+                chemical = obj.optCleanString("chemical"),
+                dose = obj.optCleanString("dose"),
+                quantity = obj.optCleanString("quantity"),
+                shop = obj.optCleanString("shop"),
+                price = obj.optCleanString("price"),
                 prevention = obj.optJSONArray("prevention").toStringList(),
-                note = obj.optString("note", "")
+                note = obj.optCleanString("note")
             )
         }
 
@@ -267,12 +306,20 @@ class CropDiagnosisService {
             return obj.toString()
         }
 
+        private fun JSONObject.optCleanString(key: String): String {
+            if (isNull(key)) return ""
+            val value = optString(key, "").trim()
+            return if (value.equals("null", ignoreCase = true)) "" else value
+        }
+
         private fun JSONArray?.toStringList(): List<String> {
             if (this == null) return emptyList()
             val list = ArrayList<String>(length())
             for (i in 0 until length()) {
                 val value = optString(i).trim()
-                if (value.isNotEmpty()) list.add(value)
+                if (value.isNotEmpty() && !value.equals("null", ignoreCase = true)) {
+                    list.add(value)
+                }
             }
             return list
         }

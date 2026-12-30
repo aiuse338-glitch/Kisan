@@ -38,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,22 +75,36 @@ fun CropDoctorApp(
     val analysisState by viewModel.analysisState.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
 
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
 
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
-        val uri = pendingCameraUri
-        pendingCameraUri = null
-        if (success && uri != null) {
+        val uriStr = pendingCameraUriString
+        pendingCameraUriString = null
+        if (success && !uriStr.isNullOrBlank()) {
+            viewModel.onPhotoSelected(Uri.parse(uriStr))
+        }
+    }
+
+    val legacyGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uri = result.data?.data
+        if (uri != null) {
             viewModel.onPhotoSelected(uri)
         }
     }
 
     val launchCamera = {
-        val uri = createTempCameraUri(context)
-        pendingCameraUri = uri
-        cameraLauncher.launch(uri)
+        try {
+            val uri = createTempCameraUri(context)
+            pendingCameraUriString = uri.toString()
+            cameraLauncher.launch(uri)
+        } catch (e: Exception) {
+            pendingCameraUriString = null
+            viewModel.showBannerMessage("Camera could not open: ${e.localizedMessage ?: e.javaClass.simpleName}")
+        }
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
@@ -122,10 +137,21 @@ fun CropDoctorApp(
         }
     }
 
-    val onChoosePhotoClick = {
-        photoPickerLauncher.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-        )
+    val onChoosePhotoClick: () -> Unit = {
+        try {
+            photoPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        } catch (_: Exception) {
+            val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "image/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            runCatching { legacyGalleryLauncher.launch(fallbackIntent) }
+                .onFailure { e ->
+                    viewModel.showBannerMessage("Gallery could not open: ${e.localizedMessage ?: e.javaClass.simpleName}")
+                }
+        }
     }
 
     val onCallHelpline = {
@@ -187,6 +213,7 @@ fun CropDoctorApp(
                     AnalysisErrorScreen(
                         message = state.message,
                         photoPath = state.photoPath,
+                        debugDetail = state.debugDetail,
                         copy = copy,
                         onRetry = state.photoPath?.let { path -> { viewModel.retryLastPhoto(path) } },
                         onBack = { viewModel.dismissAnalysisOverlay() },

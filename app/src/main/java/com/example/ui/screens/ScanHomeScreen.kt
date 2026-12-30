@@ -248,7 +248,8 @@ fun ScanHomeScreen(
                             error = guidePreviewPainter,
                             modifier = Modifier
                                 .size(68.dp)
-                                .clip(RoundedCornerShape(16.dp)),
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(onClick = onTakePhotoClick),
                             contentScale = ContentScale.Crop
                         )
                         Column(modifier = Modifier.weight(1f)) {

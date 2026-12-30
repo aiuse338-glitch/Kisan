@@ -107,6 +107,7 @@ sealed interface AnalysisUiState {
     ) : AnalysisUiState
     data class Error(
         val message: String,
-        val photoPath: String?
+        val photoPath: String?,
+        val debugDetail: String? = null
     ) : AnalysisUiState
 }
